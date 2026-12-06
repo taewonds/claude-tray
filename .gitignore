@@ -1,0 +1,6 @@
+# dados locais de cada usuario (prompts, ids de sessao, preferencias)
+state/
+config.json
+__pycache__/
+*.pyc
+*.tmp
