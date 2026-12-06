@@ -165,15 +165,19 @@ def fmt_reset(v, long=False):
     t = to_epoch(v)
     if not t:
         return ""
-    d = t - time.time()
-    if d <= 0:
+    if t - time.time() <= 0:
         return "reinicia agora"
-    if long and d > 86400:
+    # mostra o horario em que reinicia (ex.: "reinicia às 22:40", "reinicia amanhã às 03:00")
+    dt = datetime.fromtimestamp(t)
+    days = (dt.date() - datetime.now().date()).days
+    if days == 0:
+        when = ""
+    elif days == 1:
+        when = "amanhã "
+    else:
         dias = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
-        dt = datetime.fromtimestamp(t)
-        return f"reinicia {dias[dt.weekday()]} {dt:%H:%M}"
-    h, m = int(d // 3600), int(d % 3600 // 60)
-    return f"reinicia em {h}h{m:02d}" if h else f"reinicia em {m} min"
+        when = f"{dias[dt.weekday()]} {dt:%d/%m} "
+    return f"reinicia {when}às {dt:%H:%M}"
 
 
 def fmt_tokens(n):
