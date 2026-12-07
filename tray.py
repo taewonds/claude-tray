@@ -64,6 +64,8 @@ DEFAULT_CONFIG = {
     "usage_metric": "five_hour",  # five_hour | seven_day (o que o anel mostra)
     "notify": "mini",          # mini (discreta, do app) | windows (padrao) | off
     "click_minimizes": True,   # clicar no icone de um terminal que ja esta na frente minimiza
+    "sound_done": True,        # som discreto quando um terminal fica pronto
+    "sound_waiting": True,     # som (diferente) quando um terminal pede permissao
 }
 
 
@@ -208,6 +210,68 @@ def transcript_context(path):
     except Exception:
         pass
     return None
+
+
+# ---------------------------------------------------------------- som
+SOUNDS_DIR = os.path.join(BASE, "sounds")
+SOUND_VERSION = 3 # mude para regerar os arquivos se o som for alterado
+# (frequencia Hz, inicio em s) de cada nota: tons medios/graves, nada agudo
+SOUND_NOTES = {
+    "done": [(523.3, 0.0), (659.3, 0.12)],     # do5 -> mi5: "dim-dom" suave
+    "waiting": [(440.0, 0.0), (440.0, 0.20)],  # la4 duas vezes: "tum-tum" grave
+}
+SOUND_VOLUME = 0.07  # bem discreto (pico ~7%)
+NOTE_LEN = 0.45
+
+
+def sound_path(kind):
+    return os.path.join(SOUNDS_DIR, f"{kind}-v{SOUND_VERSION}.wav")
+
+
+def ensure_sounds():
+    """Gera os sons uma vez (WAV pequeno, sem depender de arquivos do Windows)."""
+    import math
+    import struct
+    import wave
+    os.makedirs(SOUNDS_DIR, exist_ok=True)
+    for old in os.listdir(SOUNDS_DIR):  # remove versoes antigas do som
+        if old.endswith(".wav") and not old.endswith(f"-v{SOUND_VERSION}.wav"):
+            try:
+                os.remove(os.path.join(SOUNDS_DIR, old))
+            except OSError:
+                pass
+    rate = 48000  # taxa nativa da maioria das placas de som
+    for kind, notes in SOUND_NOTES.items():
+        path = sound_path(kind)
+        if os.path.exists(path):
+            continue
+        n = int(rate * NOTE_LEN)
+        samples = [0.0] * (round(notes[-1][1] * rate) + n)
+        for freq, start in notes:
+            offset = round(start * rate)  # posicao inteira exata (antes, arredondar float pulava amostras = estalos)
+            for i in range(n):
+                t = i / rate
+                # onda pura (sem harmonicos), entrada suave de 20 ms, decaimento lento
+                # e saida em zero no fim (sem "estalo")
+                env = min(1.0, t / 0.02) * math.exp(-t * 7) * min(1.0, (n - i) / (rate * 0.03))
+                samples[offset + i] += math.sin(2 * math.pi * freq * t) * env
+        peak = max(abs(s) for s in samples) or 1
+        frames = b"".join(struct.pack("<h", int(s / peak * SOUND_VOLUME * 32767)) for s in samples)
+        with wave.open(path, "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(rate)
+            f.writeframes(frames)
+
+
+def play_sound(kind):
+    try:
+        import winsound
+        ensure_sounds()
+        winsound.PlaySound(sound_path(kind),
+                           winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------- janelas dos terminais
@@ -551,6 +615,7 @@ class App:
         self.q = queue.Queue()
         self.icons = {}  # sid -> pystray.Icon
         self.usage_icon = None
+        self.order = []  # ordem de criacao dos icones ("usage" ou session_id) = ordem na bandeja
         self.sessions, self.limits = [], {}
         self.frame = 0
         self.popup = None
@@ -617,6 +682,15 @@ class App:
                 Menu.SEPARATOR,
                 Item("Testar notificação", lambda icon, item: self.q.put("test_toast")),
             )),
+            Item("Som", Menu(
+                Item("Quando um terminal fica pronto", self.toggle_opt("sound_done"),
+                     checked=checked("sound_done")),
+                Item("Quando um terminal precisa de você", self.toggle_opt("sound_waiting"),
+                     checked=checked("sound_waiting")),
+                Menu.SEPARATOR,
+                Item("Ouvir som de pronto", lambda icon, item: play_sound("done")),
+                Item("Ouvir som de permissão", lambda icon, item: play_sound("waiting")),
+            )),
             Item("Iniciar com o Windows", lambda icon, item: self.q.put("startup"),
                  checked=lambda item: os.path.exists(STARTUP_LNK)),
             Menu.SEPARATOR,
@@ -636,29 +710,55 @@ class App:
         return draw_status_icon(s["status"], s["n"], self.frame, self.scheme, self.cfg["show_numbers"])
 
     def sync_icons(self):
+        """Mantem a ordem na bandeja: anel de uso junto do relogio e, a esquerda dele,
+        Terminal 1, 2, 3... O Windows 11 poe cada icone NOVO a esquerda dos existentes,
+        entao a ordem visual e a ordem de criacao: anel primeiro, depois terminais por numero."""
         cfg = self.cfg
-        visible = {s["sid"]: s for s in self.sessions} if cfg["show_terminals"] else {}
-        for sid in list(self.icons):
-            if sid not in visible:
-                self.icons.pop(sid).stop()
-        for s in visible.values():
+        terms = self.sessions if cfg["show_terminals"] else []  # ja ordenados por numero
+        # o anel aparece se estiver ligado, ou se nao houver nenhum outro icone (para nao sumir o menu)
+        want_usage = cfg["show_usage"] or not terms
+        desired = (["usage"] if want_usage else []) + [s["sid"] for s in terms]
+
+        for key in [k for k in self.order if k not in desired]:
+            self._stop_icon(key)
+        if self.order != desired[:len(self.order)]:
+            # ordem quebrada (ex.: anel religado com terminais abertos): recria tudo na ordem certa
+            for key in list(self.order):
+                self._stop_icon(key)
+
+        by_sid = {s["sid"]: s for s in terms}
+        for key in desired:
+            if key == "usage":
+                img, tip = self.usage_view()
+                if self.usage_icon is None:
+                    self.usage_icon = self.start_icon("claude-usage", img, tip)
+                    self.order.append(key)
+                else:
+                    self.usage_icon.icon, self.usage_icon.title = img, tip
+                continue
+            s = by_sid[key]
             img, tip = self.status_img(s), tooltip_for(s)
-            icon = self.icons.get(s["sid"])
+            icon = self.icons.get(key)
             if icon is None:
-                self.icons[s["sid"]] = self.start_icon(f"claude-{s['sid']}", img, tip, s["sid"])
+                self.icons[key] = self.start_icon(f"claude-{key}", img, tip, key)
+                self.order.append(key)
             else:
                 if icon.icon is not img:
                     icon.icon = img
                 if icon.title != tip:
                     icon.title = tip
 
-        # o anel aparece se estiver ligado, ou se nao houver nenhum outro icone (para nao sumir o menu)
-        want_usage = cfg["show_usage"] or not self.icons
-        if not want_usage:
-            if self.usage_icon:
-                self.usage_icon.stop()
-                self.usage_icon = None
-            return
+    def _stop_icon(self, key):
+        icon = self.usage_icon if key == "usage" else self.icons.pop(key, None)
+        if key == "usage":
+            self.usage_icon = None
+        if icon:
+            icon.stop()
+        if key in self.order:
+            self.order.remove(key)
+
+    def usage_view(self):
+        cfg = self.cfg
         fh = self.limits.get("five_hour") or {}
         sd = self.limits.get("seven_day") or {}
         metric = sd if cfg["usage_metric"] == "seven_day" else fh
@@ -669,12 +769,7 @@ class App:
             tip += f"\nSemanal: {sd['used_percentage']:.0f}% usado"
         if fh.get("used_percentage") is None and sd.get("used_percentage") is None:
             tip += "\n(aguardando a 1ª resposta do Claude)"
-        img = draw_usage_icon(metric.get("used_percentage"), self.scheme)
-        if self.usage_icon is None:
-            self.usage_icon = self.start_icon("claude-usage", img, tip[:127])
-        else:
-            self.usage_icon.icon = img
-            self.usage_icon.title = tip[:127]
+        return draw_usage_icon(metric.get("used_percentage"), self.scheme), tip[:127]
 
     def reconfigure(self):
         self.scheme = effective_scheme(self.cfg["scheme"])
@@ -756,9 +851,10 @@ class App:
             pass
 
     def check_transitions(self):
-        """Notifica quando um terminal conclui ou passa a pedir permissao."""
+        """Notifica (e toca o som) quando um terminal conclui ou passa a pedir permissao."""
         prev, self.prev_status = self.prev_status, {s["sid"]: s["status"] for s in self.sessions}
-        if prev is None or self.cfg["notify"] == "off":
+        cfg = self.cfg
+        if prev is None or (cfg["notify"] == "off" and not cfg["sound_done"] and not cfg["sound_waiting"]):
             return  # primeira coleta: so registra o estado, nao notifica
         for s in self.sessions:
             before, now = prev.get(s["sid"]), s["status"]
@@ -773,7 +869,12 @@ class App:
                     continue  # voce ja esta olhando para esse terminal
             except Exception:
                 pass
-            if self.cfg["notify"] == "mini":
+            # som proprio (a notificacao padrao do Windows ja toca o som dela)
+            if cfg["notify"] != "windows" and cfg["sound_done" if now == "done" else "sound_waiting"]:
+                play_sound(now)
+            if cfg["notify"] == "off":
+                continue
+            if cfg["notify"] == "mini":
                 self.show_toast(s, now)
                 continue
             icon = self.icons.get(s["sid"]) or self.usage_icon
@@ -1026,4 +1127,8 @@ if __name__ == "__main__":
     if not single_instance():
         sys.exit(0)
     os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        ensure_sounds()
+    except Exception:
+        pass
     App().run()

@@ -20,6 +20,8 @@
 - **Usage ring**: how much of the current 5-hour session (or the weekly limit) you have used.
 - **Usage panel**: shows the session and weekly limits with reset times, and the context window of each terminal.
 - **Discreet notification** when a terminal finishes or needs you. It is a small pill above the tray and it never steals focus. The standard Windows notification is also available.
+- **Soft sound cue**: a gentle two-note chime when a terminal is ready, and a lower double tone when it needs you. Each one can be turned on or off.
+- **Tidy tray order**: the usage ring sits next to the clock, and terminals 1, 2, 3… line up to its left.
 - **Customizable** from the right-click menu:
   - which icons to show
   - color scheme (colorful, white, black, or automatic to follow the Windows theme)
@@ -83,6 +85,8 @@ Everything stays on your machine: nothing is sent anywhere.
 - **Anel de uso**: quanto você já usou da sessão atual (5h) ou do limite semanal.
 - **Painel de uso**: mostra a sessão (5h) e o limite semanal, com o horário em que reiniciam, e a janela de contexto de cada terminal.
 - **Notificação discreta** quando um terminal conclui ou precisa de você. É uma pílula pequena acima da bandeja e não rouba o foco. Também dá para usar a notificação padrão do Windows.
+- **Aviso sonoro suave**: duas notas leves quando um terminal fica pronto e um tom grave quando ele precisa de você. Dá para ligar ou desligar cada um.
+- **Ícones organizados**: o anel de uso fica junto do relógio, e os terminais 1, 2, 3… ficam à esquerda dele.
 - **Personalizável** pelo menu do botão direito:
   - quais ícones mostrar
   - esquema de cores (colorido, branco, preto ou automático, que segue o tema do Windows)
